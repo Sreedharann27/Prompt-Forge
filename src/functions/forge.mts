@@ -30,6 +30,9 @@ Make it as long as quality requires, never padded.`,
   system: "Produce ONE system prompt that configures an AI assistant for this job: identity and expertise, mission, audience, step-by-step operating procedure, rules and boundaries, output format, tone, and a quality gate it checks before every reply.",
 };
 
+const DEADLINE_MS = 24000;
+const CONTINUE_MSG = "Your previous reply was cut off by a time limit. Continue from the exact point where it stopped. Output only the missing remainder: no repetition, no preamble, same format. If the ===NOTES=== section is not written yet, finish with it.";
+
 const TARGETS = ["Claude", "ChatGPT", "Gemini", "Midjourney", "Any model"];
 
 type Brief = { name: string; kind: string; note: string; brief: string };
@@ -96,21 +99,29 @@ export default async (req: Request) => {
     return Response.json({ error: "The AI service isn't switched on for this site yet." }, { status: 503 });
   }
 
+  const started = Date.now();
+  const partial = String(body.partial ?? "").slice(0, 60000);
+  const messages: any[] = [{ role: "user", content: buildPrompt(idea, ctx, type, target, briefs) }];
+  if (partial.trim()) messages.push({ role: "assistant", content: partial }, { role: "user", content: CONTINUE_MSG });
+
   const anthropic = new Anthropic();
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
+      let cut = false;
       try {
-        const s = anthropic.messages.stream({
-          model,
-          max_tokens: type === "god" ? 4500 : 3000,
-          messages: [{ role: "user", content: buildPrompt(idea, ctx, type, target, briefs) }],
-        });
-        for await (const ev of s) {
-          if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
-            controller.enqueue(enc.encode(ev.delta.text));
+        const s = anthropic.messages.stream({ model, max_tokens: type === "god" ? 4500 : 3000, messages });
+        // Netlify ends functions at 30 s on this plan: stop cleanly before that and let the page ask for the rest.
+        const timer = setTimeout(() => { cut = true; s.abort(); }, Math.max(3000, DEADLINE_MS - (Date.now() - started)));
+        try {
+          for await (const ev of s) {
+            if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+              controller.enqueue(enc.encode(ev.delta.text));
+            }
           }
-        }
+        } catch (e) { if (!cut) throw e; }
+        clearTimeout(timer);
+        if (cut) controller.enqueue(enc.encode("[[CONTINUE]]"));
       } catch (e) {
         console.error(e);
         controller.enqueue(enc.encode("\n\n[[ERROR]]"));

@@ -3951,6 +3951,8 @@ Make it as long as quality requires, never padded.`,
   image: "Produce ONE image-generation prompt: subject, action/pose, setting, era/culture details, lighting, colour palette, camera and lens, composition, mood, art style, aspect ratio flag, then a separate 'Negative prompt:' line. Be culturally and iconographically accurate. If an attachment is a reference image, carry over its exact visual details that the user wants kept.",
   system: "Produce ONE system prompt that configures an AI assistant for this job: identity and expertise, mission, audience, step-by-step operating procedure, rules and boundaries, output format, tone, and a quality gate it checks before every reply."
 };
+var DEADLINE_MS = 24e3;
+var CONTINUE_MSG = "Your previous reply was cut off by a time limit. Continue from the exact point where it stopped. Output only the missing remainder: no repetition, no preamble, same format. If the ===NOTES=== section is not written yet, finish with it.";
 var TARGETS = ["Claude", "ChatGPT", "Gemini", "Midjourney", "Any model"];
 function attachmentBlock(briefs) {
   if (!briefs.length) return "";
@@ -4016,21 +4018,32 @@ var forge_default = async (req) => {
   if (!env("ANTHROPIC_BASE_URL") && !env("ANTHROPIC_API_KEY")) {
     return Response.json({ error: "The AI service isn't switched on for this site yet." }, { status: 503 });
   }
+  const started = Date.now();
+  const partial = String(body.partial ?? "").slice(0, 6e4);
+  const messages = [{ role: "user", content: buildPrompt(idea, ctx, type, target, briefs) }];
+  if (partial.trim()) messages.push({ role: "assistant", content: partial }, { role: "user", content: CONTINUE_MSG });
   const anthropic = new Anthropic();
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
+      let cut = false;
       try {
-        const s = anthropic.messages.stream({
-          model,
-          max_tokens: type === "god" ? 4500 : 3e3,
-          messages: [{ role: "user", content: buildPrompt(idea, ctx, type, target, briefs) }]
-        });
-        for await (const ev of s) {
-          if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
-            controller.enqueue(enc.encode(ev.delta.text));
+        const s = anthropic.messages.stream({ model, max_tokens: type === "god" ? 4500 : 3e3, messages });
+        const timer = setTimeout(() => {
+          cut = true;
+          s.abort();
+        }, Math.max(3e3, DEADLINE_MS - (Date.now() - started)));
+        try {
+          for await (const ev of s) {
+            if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+              controller.enqueue(enc.encode(ev.delta.text));
+            }
           }
+        } catch (e) {
+          if (!cut) throw e;
         }
+        clearTimeout(timer);
+        if (cut) controller.enqueue(enc.encode("[[CONTINUE]]"));
       } catch (e) {
         console.error(e);
         controller.enqueue(enc.encode("\n\n[[ERROR]]"));

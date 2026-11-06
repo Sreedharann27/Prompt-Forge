@@ -10,7 +10,9 @@ const MODELS: Record<string, string> = {
   default: "claude-sonnet-5-5",
   complex: "claude-sonnet-5-5",
 };
-const LISTEN_MODEL = "gemini-flash-latest";
+const LISTEN_MODEL = "gemini-3.5-flash-lite";
+const DEADLINE_MS = 24000;
+const CONTINUE_MSG = "Your previous reply was cut off by a time limit. Continue the ATTACHMENT BRIEF from the exact point where it stopped. Output only the missing remainder: no repetition, no preamble, same headings.";
 const IMG_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 const str = (v: unknown, n: number) => String(v ?? "").slice(0, n);
 
@@ -68,10 +70,12 @@ export default async (req: Request) => {
   const pdf = typeof b.pdf === "string" && b.pdf.length > 0 ? b.pdf : null;
   const clip = typeof b.audioClip === "string" && b.audioClip.length > 0 ? b.audioClip : null;
   const canListen = !!(env("GOOGLE_GEMINI_BASE_URL") || env("GEMINI_API_KEY"));
-  if (!images.length && !pdf && !b.text && !b.facts) {
+  if (!images.length && !pdf && !b.text && !b.facts && !clip) {
     return Response.json({ error: "Nothing readable was sent for this file." }, { status: 400 });
   }
 
+  const started = Date.now();
+  const partial = str(b.partial, 30000);
   const anthropic = new Anthropic();
   const model = MODELS[b.depth] ?? MODELS.default;
   const enc = new TextEncoder();
@@ -79,10 +83,12 @@ export default async (req: Request) => {
   const stream = new ReadableStream({
     async start(controller) {
       try {
-        let listenNotes = "";
-        if (clip && canListen) {
+        let cut = false;
+        let listenNotes = str(b.listenNotes, 12000);
+        const listenTried = !!b.listenTried || (!!clip && canListen);
+        if (clip && canListen && !b.listenTried) {
           try {
-            const ai = new GoogleGenAI({});
+            const ai = new GoogleGenAI({ httpOptions: { timeout: 12000 } });
             const r = await ai.models.generateContent({
               model: LISTEN_MODEL,
               contents: [{ role: "user", parts: [
@@ -94,6 +100,8 @@ export default async (req: Request) => {
           } catch (e) {
             console.error("listen step failed", e);
           }
+          // Hand the listening notes to the page so a continuation round doesn't have to listen again.
+          controller.enqueue(enc.encode(`[[LISTEN]]${listenNotes}[[/LISTEN]]`));
         }
 
         const content: any[] = images.map((i: any) => ({
@@ -101,14 +109,21 @@ export default async (req: Request) => {
           source: { type: "base64", media_type: i.media_type, data: i.data },
         }));
         if (pdf) content.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: pdf } });
-        content.push({ type: "text", text: analysisPrompt(b, images.length, !!pdf, listenNotes, !!clip && canListen) });
+        content.push({ type: "text", text: analysisPrompt(b, images.length, !!pdf, listenNotes, listenTried) });
+        const messages: any[] = [{ role: "user", content }];
+        if (partial.trim()) messages.push({ role: "assistant", content: partial }, { role: "user", content: CONTINUE_MSG });
 
-        const s = anthropic.messages.stream({ model, max_tokens: 2000, messages: [{ role: "user", content }] });
-        for await (const ev of s) {
-          if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
-            controller.enqueue(enc.encode(ev.delta.text));
+        const s = anthropic.messages.stream({ model, max_tokens: 2000, messages });
+        const timer = setTimeout(() => { cut = true; s.abort(); }, Math.max(3000, DEADLINE_MS - (Date.now() - started)));
+        try {
+          for await (const ev of s) {
+            if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+              controller.enqueue(enc.encode(ev.delta.text));
+            }
           }
-        }
+        } catch (e) { if (!cut) throw e; }
+        clearTimeout(timer);
+        if (cut) controller.enqueue(enc.encode("[[CONTINUE]]"));
       } catch (e) {
         console.error(e);
         controller.enqueue(enc.encode("\n\n[[ERROR]]"));

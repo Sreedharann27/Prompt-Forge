@@ -51244,7 +51244,9 @@ var MODELS = {
   default: "claude-sonnet-5-5",
   complex: "claude-sonnet-5-5"
 };
-var LISTEN_MODEL = "gemini-flash-latest";
+var LISTEN_MODEL = "gemini-3.5-flash-lite";
+var DEADLINE_MS = 24e3;
+var CONTINUE_MSG = "Your previous reply was cut off by a time limit. Continue the ATTACHMENT BRIEF from the exact point where it stopped. Output only the missing remainder: no repetition, no preamble, same headings.";
 var IMG_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 var str = (v, n) => String(v ?? "").slice(0, n);
 var LISTEN = `Listen to this audio carefully and report only what you can actually hear.
@@ -51313,19 +51315,23 @@ var analyze_default = async (req) => {
   const pdf = typeof b.pdf === "string" && b.pdf.length > 0 ? b.pdf : null;
   const clip = typeof b.audioClip === "string" && b.audioClip.length > 0 ? b.audioClip : null;
   const canListen = !!(env2("GOOGLE_GEMINI_BASE_URL") || env2("GEMINI_API_KEY"));
-  if (!images.length && !pdf && !b.text && !b.facts) {
+  if (!images.length && !pdf && !b.text && !b.facts && !clip) {
     return Response.json({ error: "Nothing readable was sent for this file." }, { status: 400 });
   }
+  const started = Date.now();
+  const partial = str(b.partial, 3e4);
   const anthropic = new Anthropic();
   const model = MODELS[b.depth] ?? MODELS.default;
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
       try {
-        let listenNotes = "";
-        if (clip && canListen) {
+        let cut = false;
+        let listenNotes = str(b.listenNotes, 12e3);
+        const listenTried = !!b.listenTried || !!clip && canListen;
+        if (clip && canListen && !b.listenTried) {
           try {
-            const ai = new GoogleGenAI2({});
+            const ai = new GoogleGenAI2({ httpOptions: { timeout: 12e3 } });
             const r2 = await ai.models.generateContent({
               model: LISTEN_MODEL,
               contents: [{ role: "user", parts: [
@@ -51337,19 +51343,32 @@ var analyze_default = async (req) => {
           } catch (e2) {
             console.error("listen step failed", e2);
           }
+          controller.enqueue(enc.encode(`[[LISTEN]]${listenNotes}[[/LISTEN]]`));
         }
         const content = images.map((i2) => ({
           type: "image",
           source: { type: "base64", media_type: i2.media_type, data: i2.data }
         }));
         if (pdf) content.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: pdf } });
-        content.push({ type: "text", text: analysisPrompt(b, images.length, !!pdf, listenNotes, !!clip && canListen) });
-        const s2 = anthropic.messages.stream({ model, max_tokens: 2e3, messages: [{ role: "user", content }] });
-        for await (const ev of s2) {
-          if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
-            controller.enqueue(enc.encode(ev.delta.text));
+        content.push({ type: "text", text: analysisPrompt(b, images.length, !!pdf, listenNotes, listenTried) });
+        const messages = [{ role: "user", content }];
+        if (partial.trim()) messages.push({ role: "assistant", content: partial }, { role: "user", content: CONTINUE_MSG });
+        const s2 = anthropic.messages.stream({ model, max_tokens: 2e3, messages });
+        const timer = setTimeout(() => {
+          cut = true;
+          s2.abort();
+        }, Math.max(3e3, DEADLINE_MS - (Date.now() - started)));
+        try {
+          for await (const ev of s2) {
+            if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+              controller.enqueue(enc.encode(ev.delta.text));
+            }
           }
+        } catch (e2) {
+          if (!cut) throw e2;
         }
+        clearTimeout(timer);
+        if (cut) controller.enqueue(enc.encode("[[CONTINUE]]"));
       } catch (e2) {
         console.error(e2);
         controller.enqueue(enc.encode("\n\n[[ERROR]]"));

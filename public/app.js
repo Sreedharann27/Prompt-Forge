@@ -459,14 +459,27 @@ async function readStream(res, onText) {
   for (;;) { const { done, value } = await reader.read(); if (done) break; text += dec.decode(value, { stream: true }); onText && onText(text); }
   return text;
 }
-async function postStream(url, body, signal, onText) {
-  const res = await fetch(url, { method: "POST", signal, headers: { "content-type": "application/json" }, body });
-  if (res.status === 429) throw new Error("Too many requests. Wait a minute and try again.");
-  if (res.status === 413) throw new Error("This file is too large to send. Try a smaller or shorter file.");
-  if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || "The server had a problem. Try again."); }
-  const text = await readStream(res, onText);
-  if (text.includes("[[ERROR]]")) throw new Error("The AI stopped part-way. Try again.");
-  return text;
+// The server stops each request before Netlify's 30-second limit and sends [[CONTINUE]];
+// we then ask again with the text so far, and Claude carries on where it stopped.
+async function postStream(url, bodyObj, signal, onText) {
+  let full = "";
+  const req = { ...bodyObj };
+  for (let round = 0; round < 6; round++) {
+    const res = await fetch(url, { method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify(round ? { ...req, partial: full } : req) });
+    if (res.status === 429) throw new Error("Too many requests. Wait a minute and try again.");
+    if (res.status === 413) throw new Error("This file is too large to send. Try a smaller or shorter file.");
+    if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || "The server had a problem. Try again."); }
+    const prefix = full;
+    const strip = t => t.replace(/\[\[LISTEN\]\][\s\S]*?(\[\[\/LISTEN\]\]|$)/, "").replace("[[CONTINUE]]", "");
+    let text = await readStream(res, t => onText && onText(prefix + strip(t)));
+    if (text.includes("[[ERROR]]")) throw new Error("The AI stopped part-way. Try again.");
+    const m = /\[\[LISTEN\]\]([\s\S]*?)\[\[\/LISTEN\]\]/.exec(text);
+    if (m) { req.listenNotes = m[1]; req.listenTried = true; req.audioClip = null; }
+    const more = text.includes("[[CONTINUE]]");
+    full += strip(text);
+    if (!more) return full;
+  }
+  return full;
 }
 async function analyseOne(a, idea, depth, signal) {
   const p = a.payload, req = { name: a.name, kind: a.voice ? "voice note" : a.kind, note: a.note.trim(), idea, depth, voice: a.voice, facts: p.facts || "", text: p.text || "", pdf: p.pdf || null, images: p.images || [], audioClip: p.audioClip || null };
@@ -475,7 +488,7 @@ async function analyseOne(a, idea, depth, signal) {
   if (body.length > LIMIT && req.audioClip) { req.audioClip = null; req.facts += "\n(The audio clip was too large to send, so no audio model listened to it.)"; body = JSON.stringify(req); }
   while (body.length > LIMIT && req.images.length > 2) { req.images = req.images.filter((_, i) => i % 2 === 0); req.facts += "\n(Some frames were dropped to fit the upload limit.)"; body = JSON.stringify(req); }
   if (body.length > LIMIT) throw new Error("This file is too large to send. Try a smaller or shorter file.");
-  return (await postStream("/api/analyze", body, signal)).trim();
+  return (await postStream("/api/analyze", req, signal)).trim();
 }
 async function pool(items, size, fn) {
   let i = 0; const run = async () => { while (i < items.length) { const it = items[i++]; await fn(it); } };
@@ -543,8 +556,7 @@ $("go").onclick = async () => {
     }
 
     $("status").textContent = "Thinking...";
-    const body = JSON.stringify({ idea, ctx: $("ctx").value.trim(), type, target: $("target").value, depth, briefs });
-    const text = await postStream("/api/forge", body, ctl.signal, t => { $("status").textContent = "Writing..."; render(t); });
+    const text = await postStream("/api/forge", { idea, ctx: $("ctx").value.trim(), type, target: $("target").value, depth, briefs }, ctl.signal, t => { $("status").textContent = "Writing..."; render(t); });
     render(text);
     const failed = atts.filter(a => a.status === "failed" || a.status === "error").length;
     $("status").textContent = !text.includes("===NOTES===")
