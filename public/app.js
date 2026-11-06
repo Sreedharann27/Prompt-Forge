@@ -552,6 +552,52 @@ function parseJSON(t) {
   x = x.slice(a, b + 1);
   try { return JSON.parse(x); } catch { return JSON.parse(x.replace(/,\s*([}\]])/g, "$1")); }
 }
+// Claude answers in a labelled text format ([[TAG]] sections, "key: value" lines); JSON is built here so stray quotes can't break it.
+function sections(t) {
+  const parts = String(t).replace(/```[a-z]*\n?/gi, "").split(/\[\[([A-Z_]+)\]\]/), out = [];
+  for (let i = 1; i < parts.length; i += 2) out.push([parts[i], (parts[i + 1] || "").trim()]);
+  return out;
+}
+function fields(body) {
+  const o = {}; let key = null;
+  for (const raw of body.split("\n")) {
+    const line = raw.trim(), m = /^([a-z_]+):\s*(.*)$/.exec(line);
+    if (m) { key = m[1]; o[key] = m[2].trim(); } else if (key && line) o[key] += " " + line;
+  }
+  for (const k in o) if (/^(none|n\/a|-)$/i.test(o[k])) o[k] = "";
+  return o;
+}
+const none = v => (!v || /^(none|n\/a|-)$/i.test(String(v).trim())) ? "" : String(v).trim();
+function parsePlan(t) {
+  const plan = { title: "", logline: "", style_bible: {}, characters: [], scenes: [], notes: "" };
+  for (const [tag, body] of sections(t)) {
+    if (tag === "TITLE") plan.title = body.split("\n")[0].trim();
+    else if (tag === "LOGLINE") plan.logline = body;
+    else if (tag === "STYLE") plan.style_bible = fields(body);
+    else if (tag === "CHARACTER") { const f = fields(body); if (f.id || f.name) plan.characters.push(f); }
+    else if (tag === "SCENE") {
+      const f = fields(body); if (!f.title && !f.beat) continue;
+      plan.scenes.push({ n: parseInt(f.n, 10) || plan.scenes.length + 1, title: f.title || "", beat: f.beat || "", duration_s: parseInt(f.duration_s, 10) || 6, shot: f.shot || "",
+        characters: (f.characters || "").split(/[,\s]+/).filter(Boolean), dialogue: none(f.dialogue) || null });
+    }
+    else if (tag === "NOTES") plan.notes = none(body);
+  }
+  if (!plan.scenes.length) throw new Error("No scenes were found in the plan.");
+  return plan;
+}
+function parseScene(t, n, aspect) {
+  const sec = Object.fromEntries(sections(t));
+  if (!sec.IMAGE_PROMPT || !sec.VIDEO_PROMPT) throw new Error("the answer was incomplete");
+  const vf = fields(sec.VIDEO_FIELDS || ""), ls = fields(sec.LIP_SYNC || "");
+  const { duration_s, ...vrest } = vf;
+  return {
+    n,
+    image: { prompt: sec.IMAGE_PROMPT, negative_prompt: none(sec.IMAGE_NEGATIVE), ...fields(sec.IMAGE_FIELDS || ""), aspect_ratio: aspect },
+    video: { prompt: sec.VIDEO_PROMPT, negative_prompt: none(sec.VIDEO_NEGATIVE), duration_s: parseInt(duration_s, 10) || 6, ...vrest, aspect_ratio: aspect,
+      lip_sync: { needed: /^y/i.test(ls.needed || ""), base_mouth: ls.base_mouth || "", line: ls.line || "", how_to: ls.how_to || "" } },
+    notes: none(sec.NOTES),
+  };
+}
 const slug = t => String(t || "promptforge").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "promptforge";
 const pad2 = n => String(n).padStart(2, "0");
 function imageText(r) { return `${r.image.prompt}${r.image.negative_prompt ? `\n\nNegative prompt: ${r.image.negative_prompt}` : ""}`; }
@@ -635,9 +681,8 @@ async function runOneScene(n, signal) {
   try {
     const body = { mode: "scene", n, plan: scn.plan, idea: scn.idea, ctx: scn.ctx, depth: scn.depth, briefs: scn.briefs, options: scn.options };
     let r;
-    try { r = parseJSON(await postStream("/api/scenes", body, signal)); }
-    catch (e) { if (e.name === "AbortError") throw e; r = parseJSON(await postStream("/api/scenes", body, signal)); }
-    if (!r.image?.prompt || !r.video?.prompt) throw new Error("the answer was incomplete");
+    try { r = parseScene(await postStream("/api/scenes", body, signal), n, scn.options.aspect); }
+    catch (e) { if (e.name === "AbortError") throw e; r = parseScene(await postStream("/api/scenes", body, signal), n, scn.options.aspect); }
     r.n = n; r.title = r.title || scn.plan.scenes.find(x => x.n === n)?.title || "";
     scn.results[n] = r;
   } catch (e) {
@@ -662,18 +707,17 @@ async function runScenes(idea, depth, briefs) {
   const planText = await postStream("/api/scenes", { mode: "plan", idea, ctx: $("ctx").value.trim(), depth, briefs, options }, ctl.signal,
     t => { $("status").textContent = `Planning scenes... (${Math.round(t.length / 100) / 10}k characters)`; });
   let plan;
-  try { plan = parseJSON(planText); }
+  try { plan = parsePlan(planText); }
   catch {
     $("status").textContent = "Re-planning (the first plan came back in a broken format)...";
     const again = await postStream("/api/scenes", { mode: "plan", idea, ctx: $("ctx").value.trim(), depth, briefs, options }, ctl.signal);
-    try { plan = parseJSON(again); } catch { throw new Error("The scene plan came back in a broken format twice. Please try again, or pick fewer scenes."); }
+    try { plan = parsePlan(again); } catch { throw new Error("The scene plan came back incomplete twice. Please try again, or pick fewer scenes."); }
   }
-  if (!Array.isArray(plan.scenes) || !plan.scenes.length) throw new Error("No scenes were planned. Add a little more detail and try again.");
   plan.scenes = plan.scenes.slice(0, 12).map((s, i) => ({ ...s, n: i + 1 }));
   scn = { plan, options, results: {}, errors: {}, idea, ctx: $("ctx").value.trim(), depth, briefs };
   renderScenes();
   let count = 0; const total = plan.scenes.length;
-  const say = () => { $("status").textContent = `Writing scene prompts (${count}/${total})... each scene takes about 20 to 40 seconds.`; };
+  const say = () => { $("status").textContent = `Writing scene prompts (${count}/${total})... each scene takes about 30 to 60 seconds.`; };
   say();
   await pool(plan.scenes, 3, async s => { await runOneScene(s.n, ctl.signal); count++; say(); });
   finishStatus();

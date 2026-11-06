@@ -3929,7 +3929,8 @@ var env = (k) => Netlify.env.get(k) ?? process.env[k];
 var str = (v, n) => String(v ?? "").slice(0, n);
 var MODELS = { quick: "claude-haiku-5-5", default: "claude-sonnet-5-5", complex: "claude-opus-5-5" };
 var DEADLINE_MS = 21e3;
-var CONTINUE_MSG = "Your previous reply was cut off by a time limit. Continue the JSON from the exact character where it stopped. Output only the missing remainder: no repetition, no code fences, no commentary.";
+var HARD_STOP_MS = 27e3;
+var CONTINUE_MSG = "Your previous reply was cut off by a time limit. Continue from the exact character where it stopped. Output only the missing remainder in the same labelled format: no repetition, no code fences, no commentary. Finish with [[END]].";
 var ASPECTS = ["16:9", "9:16"];
 var IMAGE_STYLES = {
   realistic: "photorealistic, true-to-life (no cartoon, CGI or plastic look)",
@@ -4029,26 +4030,33 @@ Keep the plan compact (it is only the blueprint; full prompts are written later)
 
 TASK: Plan the film. Use ${o.count ? `exactly ${o.count}` : "the right number of (usually 5 to 8, at most 12)"} scenes. Each clip is 5 to 10 seconds. Give the story a hook, rising tension, a peak moment (for example the divine reveal) and a satisfying close.
 
-Reply with ONLY valid JSON (no code fences, no comments) in exactly this shape:
-{
-  "title": "short working title",
-  "logline": "one sentence",
-  "style_bible": {
-    "look": "overall visual style in one line",
-    "camera": "camera body and lenses used across the film",
-    "film_stock": "film stock and grain",
-    "color_grade": "palette and grade",
-    "lighting": "lighting approach",
-    "textures": "key materials and textures"
-  },
-  "characters": [
-    { "id": "C1", "name": "name", "fixed_description": "max 90 words: age, build, face, skin tone, hair, eyes, costume, ornaments, marks, weapons or emblems, exact iconography. Reused word for word in every prompt." }
-  ],
-  "scenes": [
-    { "n": 1, "title": "short title", "beat": "what happens and why it keeps the viewer watching", "duration_s": 6, "shot": "shot type, angle and camera move", "characters": ["C1"], "dialogue": "spoken line or chant in its original language, or null" }
-  ],
-  "notes": "VERIFY items or production tips, or empty string"
-}`;
+Reply in EXACTLY this labelled plain-text format (no JSON, no markdown, no code fences). Repeat [[CHARACTER]] for each character and [[SCENE]] for each scene, then finish with [[END]]:
+[[TITLE]]
+short working title
+[[LOGLINE]]
+one sentence
+[[STYLE]]
+look: overall visual style in one line
+camera: camera body and lenses used across the film
+film_stock: film stock and grain
+color_grade: palette and grade
+lighting: lighting approach
+textures: key materials and textures
+[[CHARACTER]]
+id: C1
+name: name
+fixed_description: max 90 words: age, build, face, skin tone, hair, eyes, costume, ornaments, marks, weapons or emblems, exact iconography. Reused word for word in every prompt.
+[[SCENE]]
+n: 1
+title: short title
+beat: what happens and why it keeps the viewer watching
+duration_s: 6
+shot: shot type, angle and camera move
+characters: C1
+dialogue: spoken line or chant in its original language, or none
+[[NOTES]]
+VERIFY items or production tips, or none
+[[END]]}`;
 }
 function scenePrompt(b, o) {
   const plan = b.plan ?? {};
@@ -4070,27 +4078,44 @@ ${settings(o)}
 
 Write rich, specific prompts: 80 to 160 words for the image prompt, 60 to 120 words for the video prompt. Use exact camera, lens, film stock, lighting, atmosphere, texture and physical-emotion wording from the playbook. Paste each character's fixed_description word for word.
 
-Reply with ONLY valid JSON (no code fences, no comments) in exactly this shape:
-{
-  "n": ${n},
-  "title": "${str(scene.title, 120).replace(/"/g, "'")}",
-  "image": {
-    "prompt": "complete, self-contained image prompt ending with quality and aspect ratio terms",
-    "negative_prompt": "comma-separated",
-    "subject": "", "setting": "", "composition": "", "camera": "", "lens": "", "film_stock": "",
-    "lighting": "", "atmosphere": "", "textures": "", "emotion": "", "color_grade": "",
-    "style": "", "quality": "", "aspect_ratio": "${o.aspect}"
-  },
-  "video": {
-    "prompt": "complete image-to-video prompt: camera move, subject motion, environment motion, pacing",
-    "negative_prompt": "comma-separated",
-    "duration_s": ${parseInt(scene.duration_s, 10) || 6},
-    "camera_motion": "", "subject_motion": "", "environment_motion": "", "speed": "",
-    "quality": "", "aspect_ratio": "${o.aspect}",
-    "lip_sync": { "needed": false, "base_mouth": "", "line": "", "how_to": "" }
-  },
-  "notes": "VERIFY items or tips for this scene, or empty string"
-}`;
+Reply in EXACTLY this labelled plain-text format (no JSON, no markdown, no code fences). Field values are short (at most 15 words each); the two prompt sections carry the full detail. Finish with [[END]]:
+[[IMAGE_PROMPT]]
+complete, self-contained image prompt ending with quality and aspect ratio terms${o.imageModel === "Midjourney" ? " and Midjourney parameters" : ""}
+[[IMAGE_NEGATIVE]]
+comma-separated negative prompt
+[[IMAGE_FIELDS]]
+subject: 
+setting: 
+composition: 
+camera: 
+lens: 
+film_stock: 
+lighting: 
+atmosphere: 
+textures: 
+emotion: 
+color_grade: 
+style: 
+quality: 
+[[VIDEO_PROMPT]]
+complete image-to-video prompt: camera move, subject motion, environment motion, pacing
+[[VIDEO_NEGATIVE]]
+comma-separated negative prompt
+[[VIDEO_FIELDS]]
+duration_s: ${parseInt(scene.duration_s, 10) || 6}
+camera_motion: 
+subject_motion: 
+environment_motion: 
+speed: 
+quality: 
+[[LIP_SYNC]]
+needed: yes or no
+base_mouth: mouth and head direction for the base clip, or none
+line: the spoken line or chant, or none
+how_to: one line on running it through SyncLabs, Hedra or Wav2Lip with the voice track, or none
+[[NOTES]]
+VERIFY items or tips for this scene, or none
+[[END]]}`;
 }
 var scenes_default = async (req) => {
   let b;
@@ -4125,12 +4150,14 @@ var scenes_default = async (req) => {
         const timer = setTimeout(() => {
           cut = true;
           s.abort();
-        }, Math.max(3e3, DEADLINE_MS - (Date.now() - started)));
+        }, Math.max(3e3, HARD_STOP_MS - (Date.now() - started)));
+        let firstAt = 0;
         try {
           for await (const ev of s) {
             if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+              if (!firstAt) firstAt = Date.now() - started;
               controller.enqueue(enc.encode(ev.delta.text));
-              if (Date.now() - started > DEADLINE_MS) {
+              if (Date.now() - started > (firstAt > DEADLINE_MS - 3e3 ? HARD_STOP_MS : DEADLINE_MS)) {
                 cut = true;
                 s.abort();
                 break;

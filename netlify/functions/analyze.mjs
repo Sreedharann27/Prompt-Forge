@@ -51246,6 +51246,7 @@ var MODELS = {
 };
 var LISTEN_MODEL = "gemini-3.5-flash-lite";
 var DEADLINE_MS = 21e3;
+var HARD_STOP_MS = 27e3;
 var CONTINUE_MSG = "Your previous reply was cut off by a time limit. Continue the ATTACHMENT BRIEF from the exact point where it stopped. Output only the missing remainder: no repetition, no preamble, same headings.";
 var IMG_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 var str = (v, n) => String(v ?? "").slice(0, n);
@@ -51357,14 +51358,14 @@ var analyze_default = async (req) => {
         const timer = setTimeout(() => {
           cut = true;
           s2.abort();
-        }, Math.max(3e3, DEADLINE_MS - (Date.now() - started)));
+        }, Math.max(3e3, HARD_STOP_MS - (Date.now() - started)));
         let firstAt = 0;
         try {
           for await (const ev of s2) {
             if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
               if (!firstAt) firstAt = Date.now() - started;
               controller.enqueue(enc.encode(ev.delta.text));
-              if (Date.now() - started > DEADLINE_MS) {
+              if (Date.now() - started > (firstAt > DEADLINE_MS - 3e3 ? HARD_STOP_MS : DEADLINE_MS)) {
                 cut = true;
                 s2.abort();
                 break;
