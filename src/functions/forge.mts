@@ -30,7 +30,7 @@ Make it as long as quality requires, never padded.`,
   system: "Produce ONE system prompt that configures an AI assistant for this job: identity and expertise, mission, audience, step-by-step operating procedure, rules and boundaries, output format, tone, and a quality gate it checks before every reply.",
 };
 
-const DEADLINE_MS = 24000;
+const DEADLINE_MS = 21000;
 const CONTINUE_MSG = "Your previous reply was cut off by a time limit. Continue from the exact point where it stopped. Output only the missing remainder: no repetition, no preamble, same format. If the ===NOTES=== section is not written yet, finish with it.";
 
 const TARGETS = ["Claude", "ChatGPT", "Gemini", "Midjourney", "Any model"];
@@ -113,14 +113,18 @@ export default async (req: Request) => {
         const s = anthropic.messages.stream({ model, max_tokens: type === "god" ? 4500 : 3000, messages });
         // Netlify ends functions at 30 s on this plan: stop cleanly before that and let the page ask for the rest.
         const timer = setTimeout(() => { cut = true; s.abort(); }, Math.max(3000, DEADLINE_MS - (Date.now() - started)));
+        let firstAt = 0;
         try {
           for await (const ev of s) {
             if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+              if (!firstAt) firstAt = Date.now() - started;
               controller.enqueue(enc.encode(ev.delta.text));
+              if (Date.now() - started > DEADLINE_MS) { cut = true; s.abort(); break; }
             }
           }
         } catch (e) { if (!cut) throw e; }
         clearTimeout(timer);
+        console.log(`timing first=${firstAt}ms total=${Date.now() - started}ms cut=${cut}`);
         if (cut) controller.enqueue(enc.encode("[[CONTINUE]]"));
       } catch (e) {
         console.error(e);

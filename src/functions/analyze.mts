@@ -11,7 +11,7 @@ const MODELS: Record<string, string> = {
   complex: "claude-sonnet-5-5",
 };
 const LISTEN_MODEL = "gemini-3.5-flash-lite";
-const DEADLINE_MS = 24000;
+const DEADLINE_MS = 21000;
 const CONTINUE_MSG = "Your previous reply was cut off by a time limit. Continue the ATTACHMENT BRIEF from the exact point where it stopped. Output only the missing remainder: no repetition, no preamble, same headings.";
 const IMG_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 const str = (v: unknown, n: number) => String(v ?? "").slice(0, n);
@@ -115,14 +115,18 @@ export default async (req: Request) => {
 
         const s = anthropic.messages.stream({ model, max_tokens: 2000, messages });
         const timer = setTimeout(() => { cut = true; s.abort(); }, Math.max(3000, DEADLINE_MS - (Date.now() - started)));
+        let firstAt = 0;
         try {
           for await (const ev of s) {
             if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+              if (!firstAt) firstAt = Date.now() - started;
               controller.enqueue(enc.encode(ev.delta.text));
+              if (Date.now() - started > DEADLINE_MS) { cut = true; s.abort(); break; }
             }
           }
         } catch (e) { if (!cut) throw e; }
         clearTimeout(timer);
+        console.log(`timing first=${firstAt}ms total=${Date.now() - started}ms cut=${cut}`);
         if (cut) controller.enqueue(enc.encode("[[CONTINUE]]"));
       } catch (e) {
         console.error(e);

@@ -51245,7 +51245,7 @@ var MODELS = {
   complex: "claude-sonnet-5-5"
 };
 var LISTEN_MODEL = "gemini-3.5-flash-lite";
-var DEADLINE_MS = 24e3;
+var DEADLINE_MS = 21e3;
 var CONTINUE_MSG = "Your previous reply was cut off by a time limit. Continue the ATTACHMENT BRIEF from the exact point where it stopped. Output only the missing remainder: no repetition, no preamble, same headings.";
 var IMG_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 var str = (v, n) => String(v ?? "").slice(0, n);
@@ -51358,16 +51358,24 @@ var analyze_default = async (req) => {
           cut = true;
           s2.abort();
         }, Math.max(3e3, DEADLINE_MS - (Date.now() - started)));
+        let firstAt = 0;
         try {
           for await (const ev of s2) {
             if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+              if (!firstAt) firstAt = Date.now() - started;
               controller.enqueue(enc.encode(ev.delta.text));
+              if (Date.now() - started > DEADLINE_MS) {
+                cut = true;
+                s2.abort();
+                break;
+              }
             }
           }
         } catch (e2) {
           if (!cut) throw e2;
         }
         clearTimeout(timer);
+        console.log(`timing first=${firstAt}ms total=${Date.now() - started}ms cut=${cut}`);
         if (cut) controller.enqueue(enc.encode("[[CONTINUE]]"));
       } catch (e2) {
         console.error(e2);
