@@ -15,3 +15,13 @@ for f in forge analyze scenes caps; do npx esbuild functions/$f.mts --bundle --p
 ```
 
 Environment variables (Netlify → Project configuration → Environment variables): Claude comes from Netlify AI Gateway or `ANTHROPIC_API_KEY`; audio listening uses `GEMINI_API_KEY`.
+
+## Claude-hosted version
+
+`claude-page/` builds the same tool as a Claude page that runs on each visitor's own Claude account (no server, no time limits):
+
+```
+cd claude-page && npx esbuild prompts.mts --bundle --format=iife --global-name=PF --target=es2020 --outfile=prompts.js && cd .. && python3 claude-page/build.py
+```
+
+The prompt builders in `prompts.mts` are copied from `src/functions/*.mts` (re-copy after changing them). Audio is measured in the browser (no Gemini listening) and in-page voice recording is hidden.
