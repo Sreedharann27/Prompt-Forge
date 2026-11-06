@@ -51355,31 +51355,40 @@ var analyze_default = async (req) => {
         content.push({ type: "text", text: analysisPrompt(b, images.length, !!pdf, listenNotes, listenTried) });
         const messages = [{ role: "user", content }];
         if (partial.trim()) messages.push({ role: "assistant", content: partial }, { role: "user", content: CONTINUE_MSG });
-        const s2 = anthropic.messages.stream({ model, max_tokens: 2e3, messages });
-        const timer = setTimeout(() => {
-          cut = true;
-          s2.abort();
-        }, Math.max(3e3, HARD_STOP_MS - (Date.now() - started)));
         let firstAt = 0;
         const kinds = {};
-        try {
-          for await (const ev of s2) {
-            const kind = ev.type === "content_block_start" ? `start:${ev.content_block?.type}` : ev.type === "content_block_delta" ? `delta:${ev.delta?.type}` : ev.type;
-            kinds[kind] = (kinds[kind] || 0) + 1;
-            if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
-              if (!firstAt) firstAt = Date.now() - started;
-              controller.enqueue(enc.encode(ev.delta.text));
-              if (Date.now() - started > (firstAt > DEADLINE_MS - 3e3 ? HARD_STOP_MS : DEADLINE_MS)) {
-                cut = true;
-                s2.abort();
-                break;
+        for (const extra of [{ thinking: { type: "between_tools" } }, {}]) {
+          const s2 = anthropic.messages.stream({ model, max_tokens: 2e3, messages, ...extra });
+          const timer = setTimeout(() => {
+            cut = true;
+            s2.abort();
+          }, Math.max(3e3, HARD_STOP_MS - (Date.now() - started)));
+          try {
+            for await (const ev of s2) {
+              const kind = ev.type === "content_block_start" ? `start:${ev.content_block?.type}` : ev.type === "content_block_delta" ? `delta:${ev.delta?.type}` : ev.type;
+              kinds[kind] = (kinds[kind] || 0) + 1;
+              if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+                if (!firstAt) firstAt = Date.now() - started;
+                controller.enqueue(enc.encode(ev.delta.text));
+                if (Date.now() - started > (firstAt > DEADLINE_MS - 3e3 ? HARD_STOP_MS : DEADLINE_MS)) {
+                  cut = true;
+                  s2.abort();
+                  break;
+                }
               }
             }
+            clearTimeout(timer);
+            break;
+          } catch (e2) {
+            clearTimeout(timer);
+            if (cut) break;
+            if (!firstAt && Object.keys(extra).length && /thinking/i.test(String(e2?.message ?? e2))) {
+              console.warn("retrying without thinking setting", e2);
+              continue;
+            }
+            throw e2;
           }
-        } catch (e2) {
-          if (!cut) throw e2;
         }
-        clearTimeout(timer);
         console.log(`timing first=${firstAt}ms total=${Date.now() - started}ms cut=${cut} events=${JSON.stringify(kinds)}`);
         controller.enqueue(enc.encode(cut ? "[[CONTINUE]]" : "[[DONE]]"));
       } catch (e2) {

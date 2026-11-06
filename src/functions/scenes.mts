@@ -224,12 +224,15 @@ export default async (req: Request) => {
       controller.enqueue(new TextEncoder().encode("[[START]]"));
       let cut = false;
       try {
-        const s = anthropic.messages.stream({ model, max_tokens: mode === "plan" ? 3500 : 2500, messages });
-        const timer = setTimeout(() => { cut = true; s.abort(); }, Math.max(3000, HARD_STOP_MS - (Date.now() - started)));
         let firstAt = 0;
         const kinds: Record<string, number> = {};
-        try {
-          for await (const ev of s) {
+        // Turn off silent "thinking" before the answer: on Sonnet/Opus 5.5 it can last longer than Netlify's 30 s limit.
+        // If a model rejects that setting, try once more with its defaults.
+        for (const extra of [{ thinking: { type: "between_tools" } }, {}] as any[]) {
+          const s = anthropic.messages.stream({ model, max_tokens: mode === "plan" ? 3500 : 2500, messages, ...extra });
+          const timer = setTimeout(() => { cut = true; s.abort(); }, Math.max(3000, HARD_STOP_MS - (Date.now() - started)));
+          try {
+            for await (const ev of s) {
             const kind = ev.type === "content_block_start" ? `start:${(ev as any).content_block?.type}` : ev.type === "content_block_delta" ? `delta:${(ev as any).delta?.type}` : ev.type;
             kinds[kind] = (kinds[kind] || 0) + 1;
             if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
@@ -237,9 +240,16 @@ export default async (req: Request) => {
               controller.enqueue(enc.encode(ev.delta.text));
               if (Date.now() - started > (firstAt > DEADLINE_MS - 3000 ? HARD_STOP_MS : DEADLINE_MS)) { cut = true; s.abort(); break; }
             }
+            }
+            clearTimeout(timer);
+            break;
+          } catch (e) {
+            clearTimeout(timer);
+            if (cut) break;
+            if (!firstAt && Object.keys(extra).length && /thinking/i.test(String((e as any)?.message ?? e))) { console.warn("retrying without thinking setting", e); continue; }
+            throw e;
           }
-        } catch (e) { if (!cut) throw e; }
-        clearTimeout(timer);
+        }
         console.log(`timing first=${firstAt}ms total=${Date.now() - started}ms cut=${cut} events=${JSON.stringify(kinds)}`);
         controller.enqueue(enc.encode(cut ? "[[CONTINUE]]" : "[[DONE]]"));
       } catch (e) {
