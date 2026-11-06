@@ -4030,7 +4030,8 @@ var forge_default = async (req) => {
       controller.enqueue(new TextEncoder().encode("[[START]]"));
       let cut = false;
       try {
-        const s = anthropic.messages.stream({ model, max_tokens: type === "god" ? 4500 : 3e3, messages });
+        const extra = body.probe === "nothink" ? { thinking: { type: "disabled" } } : body.probe === "effortlow" ? { output_config: { effort: "low" } } : {};
+        const s = anthropic.messages.stream({ model, max_tokens: type === "god" ? 4500 : 3e3, messages, ...extra });
         const timer = setTimeout(() => {
           cut = true;
           s.abort();
@@ -4056,9 +4057,13 @@ var forge_default = async (req) => {
         }
         clearTimeout(timer);
         console.log(`timing first=${firstAt}ms total=${Date.now() - started}ms cut=${cut} events=${JSON.stringify(kinds)}`);
+        if (body.probe) controller.enqueue(enc.encode(`
+[[PROBE first=${firstAt} total=${Date.now() - started} events=${JSON.stringify(kinds)}]]`));
         controller.enqueue(enc.encode(cut ? "[[CONTINUE]]" : "[[DONE]]"));
       } catch (e) {
         console.error(e);
+        if (body.probe) controller.enqueue(enc.encode(`
+[[PROBE_ERROR ${String(e?.message || e).slice(0, 300)}]]`));
         controller.enqueue(enc.encode("\n\n[[ERROR]]"));
       }
       controller.close();
