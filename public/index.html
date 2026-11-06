@@ -28,6 +28,7 @@ html,body{margin:0}
   --bg:#0f1424; --panel:#171e33; --ink:#e7eaf3; --muted:#9aa4c2; --line:#2a3452;
   --ember:#fb8a4c; --ember-soft:#3a2418; --steel:#aebbe6; --ok:#4ade80; color-scheme:dark}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{background:var(--bg);color:var(--ink);font:15px/1.6 var(--body);
   padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 48px}
 .wrap{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:28px}
@@ -102,6 +103,28 @@ details.briefs summary{cursor:pointer;font:600 11px/1.6 var(--mono);letter-spaci
 .brief h4{margin:14px 0 4px;font:600 14px var(--body);overflow-wrap:anywhere}
 .brief pre{margin:0;white-space:pre-wrap;word-break:break-word;font:13px/1.55 var(--mono);color:var(--ink);max-height:320px;overflow:auto}
 @media (prefers-reduced-motion:no-preference){.go:not(:disabled):hover{filter:brightness(1.08)}}
+
+/* Scene Studio */
+.studio{display:flex;flex-direction:column;gap:14px;border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--bg)}
+.studio-title{font:700 16px/1.2 var(--display);margin:0}
+.studio-hint{margin:0;font-size:13px;color:var(--muted)}
+.chip.small{font-size:12.5px;padding:8px 11px}
+.sc-head{display:flex;flex-direction:column;gap:8px}
+.sc-head h3{margin:0;font:800 20px/1.2 var(--display);text-wrap:balance}
+.sc-head p{margin:0;color:var(--muted)}
+.sc-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:14px}
+.scene{border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px;background:var(--panel);min-width:0}
+.sc-top{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
+.sc-top b{font:700 15px var(--display)}
+.sc-beat{margin:0;font-size:13.5px;color:var(--muted)}
+.sc-block{display:flex;flex-direction:column;gap:6px;min-width:0}
+.sc-bh{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.sc-pre{margin:0;white-space:pre-wrap;word-break:break-word;font:13px/1.55 var(--mono);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;max-height:280px;overflow:auto}
+.sc-note{margin:0;font-size:12.5px;border-left:3px solid var(--ember);padding:4px 10px;background:var(--ember-soft);border-radius:0 8px 8px 0}
+.ghost.sm{padding:7px 10px;font-size:12.5px}
+.sc-wait{color:var(--muted);font-size:13.5px;margin:0}
+.sc-err{color:var(--ember);font-size:13.5px;margin:0}
+details.bible summary{cursor:pointer;font:600 11px/1.6 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -141,10 +164,65 @@ details.briefs summary{cursor:pointer;font:600 11px/1.6 var(--mono);letter-spaci
           <button class="chip" data-v="template" aria-pressed="false">Reusable template</button>
           <button class="chip" data-v="image" aria-pressed="false">Image prompt</button>
           <button class="chip" data-v="system" aria-pressed="false">System prompt</button>
+          <button class="chip" data-v="scenes" aria-pressed="false">Image + Video scenes</button>
+        </div>
+      </div>
+      <div class="studio" id="studio" hidden>
+        <div>
+          <p class="studio-title">Scene Studio</p>
+          <p class="studio-hint">Builds your story scene by scene: one image prompt and one image-to-video prompt per scene, ready to copy or download as JSON.</p>
+        </div>
+        <div class="field">
+          <span class="label" id="lbl-ar">Aspect ratio (image and video)</span>
+          <div class="chips" role="group" aria-labelledby="lbl-ar" data-group="aspect" data-single="1">
+            <button type="button" class="chip small" data-v="16:9" aria-pressed="true">16:9 · YouTube</button>
+            <button type="button" class="chip small" data-v="9:16" aria-pressed="false">9:16 · Shorts / Reels</button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="label" id="lbl-imgst">Image type</span>
+          <div class="chips" role="group" aria-labelledby="lbl-imgst" data-group="imageStyles">
+            <button type="button" class="chip small" data-v="realistic" aria-pressed="true">Realistic</button>
+            <button type="button" class="chip small" data-v="8k" aria-pressed="true">8K resolution</button>
+            <button type="button" class="chip small" data-v="ultra" aria-pressed="true">Ultra-detailed</button>
+            <button type="button" class="chip small" data-v="macro" aria-pressed="false">Macro photography</button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="label" id="lbl-vq">Video quality</span>
+          <div class="chips" role="group" aria-labelledby="lbl-vq" data-group="videoQuality">
+            <button type="button" class="chip small" data-v="8k" aria-pressed="true">8K resolution</button>
+            <button type="button" class="chip small" data-v="ultra" aria-pressed="true">Ultra-detailed</button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="label" id="lbl-tk">Cinematic playbook</span>
+          <div class="chips" role="group" aria-labelledby="lbl-tk" data-group="toolkit">
+            <button type="button" class="chip small" data-v="gear" aria-pressed="true">Camera gear &amp; film stock</button>
+            <button type="button" class="chip small" data-v="mass" aria-pressed="true">Mass entry &amp; Darshan angles</button>
+            <button type="button" class="chip small" data-v="lighting" aria-pressed="true">Sanctum lighting &amp; atmosphere</button>
+            <button type="button" class="chip small" data-v="emotion" aria-pressed="true">Emotion &amp; skin realism</button>
+            <button type="button" class="chip small" data-v="textures" aria-pressed="true">Sacred textures</button>
+            <button type="button" class="chip small" data-v="lipsync" aria-pressed="true">Dialogue &amp; lip-sync base</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label class="label" for="scCount">Scenes</label>
+            <select id="scCount"><option value="0">Auto</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option><option>10</option><option>12</option></select>
+          </div>
+          <div class="field">
+            <label class="label" for="imgModel">Image AI</label>
+            <select id="imgModel"><option>Any image AI</option><option>Midjourney</option><option>Flux</option><option>Ideogram</option><option>Leonardo</option><option>ChatGPT / DALL·E</option><option>Gemini / Imagen</option></select>
+          </div>
+          <div class="field">
+            <label class="label" for="vidModel">Video AI</label>
+            <select id="vidModel"><option>Any video AI</option><option>Kling</option><option>Runway</option><option>Luma</option><option>Veo</option><option>Sora</option><option>Hailuo / MiniMax</option><option>Pika</option></select>
+          </div>
         </div>
       </div>
       <div class="row">
-        <div class="field">
+        <div class="field" id="targetField">
           <label class="label" for="target">Target AI</label>
           <select id="target">
             <option>Claude</option><option>ChatGPT</option><option>Gemini</option>
@@ -175,6 +253,7 @@ details.briefs summary{cursor:pointer;font:600 11px/1.6 var(--mono);letter-spaci
           <button class="ghost" id="copy" disabled>Copy</button>
         </div>
       </div>
+      <div id="scenesOut" hidden></div>
       <pre id="out" class="placeholder">Your forged prompt appears here.
 
 Example of what you get: a defined expert role, the goal in one line, audience and context, step-by-step instructions, hard constraints, an exact output format, and a self-check list the AI runs before answering.</pre>

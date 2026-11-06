@@ -10,7 +10,18 @@ document.querySelectorAll("#types .chip").forEach(b => b.onclick = () => {
   document.querySelectorAll("#types .chip").forEach(x => x.setAttribute("aria-pressed", "false"));
   b.setAttribute("aria-pressed", "true"); type = b.dataset.v;
   if (type === "image") $("target").value = "Midjourney";
+  $("studio").hidden = type !== "scenes";
+  $("targetField").hidden = type === "scenes";
 });
+/* Scene Studio option chips: single-choice groups (aspect) and multi-choice groups */
+document.querySelectorAll("#studio [data-group]").forEach(g => g.querySelectorAll(".chip").forEach(c => c.onclick = () => {
+  if (g.dataset.single) { g.querySelectorAll(".chip").forEach(x => x.setAttribute("aria-pressed", "false")); c.setAttribute("aria-pressed", "true"); }
+  else c.setAttribute("aria-pressed", c.getAttribute("aria-pressed") === "true" ? "false" : "true");
+}));
+function readStudio() {
+  const pick = name => [...document.querySelectorAll(`#studio [data-group="${name}"] .chip[aria-pressed="true"]`)].map(c => c.dataset.v);
+  return { aspect: pick("aspect")[0] || "16:9", imageStyles: pick("imageStyles"), videoQuality: pick("videoQuality"), toolkit: pick("toolkit"), count: $("scCount").value, imageModel: $("imgModel").value, videoModel: $("vidModel").value };
+}
 
 /* ---------- Small helpers ---------- */
 const ext = n => (n.split(".").pop() || "").toLowerCase();
@@ -522,6 +533,136 @@ function showBriefs(list) {
 }
 function fail(msg) { $("status").className = "status err"; $("status").textContent = msg; }
 
+/* ---------- Scene Studio: plan the film, then write image + video prompts per scene ---------- */
+let scn = null; // { plan, options, results: {n: {...}}, errors: {n: msg} }
+function showSceneMode(on) { $("scenesOut").hidden = !on; $("out").hidden = on; if (on) $("meter").hidden = true; }
+function parseJSON(t) {
+  let x = String(t).trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
+  const a = x.indexOf("{"), b = x.lastIndexOf("}");
+  if (a < 0 || b < a) throw new Error("No JSON found.");
+  x = x.slice(a, b + 1);
+  try { return JSON.parse(x); } catch { return JSON.parse(x.replace(/,\s*([}\]])/g, "$1")); }
+}
+const slug = t => String(t || "promptforge").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "promptforge";
+const pad2 = n => String(n).padStart(2, "0");
+function imageText(r) { return `${r.image.prompt}${r.image.negative_prompt ? `\n\nNegative prompt: ${r.image.negative_prompt}` : ""}`; }
+function videoText(r) {
+  const v = r.video, ls = v.lip_sync;
+  return `${v.prompt}${v.negative_prompt ? `\n\nNegative prompt: ${v.negative_prompt}` : ""}\n\nDuration: ${v.duration_s || ""}s · Aspect ratio: ${v.aspect_ratio || scn.options.aspect}${ls && ls.needed ? `\n\nLip-sync: ${ls.base_mouth || ""}${ls.line ? `\nLine: ${ls.line}` : ""}${ls.how_to ? `\n${ls.how_to}` : ""}` : ""}`;
+}
+function imageJSON(r) { return { scene: r.n, title: r.title, ...r.image }; }
+function videoJSON(r) { return { scene: r.n, title: r.title, start_frame: `scene-${pad2(r.n)} image`, ...r.video }; }
+function done() { return (scn?.plan?.scenes || []).map(s => scn.results[s.n]).filter(Boolean); }
+function exportImages() {
+  const p = scn.plan;
+  return { project: p.title, logline: p.logline, aspect_ratio: scn.options.aspect, image_ai: scn.options.imageModel, style_bible: p.style_bible, characters: p.characters, scenes: done().map(imageJSON) };
+}
+function exportVideos() {
+  const p = scn.plan;
+  return { project: p.title, aspect_ratio: scn.options.aspect, video_ai: scn.options.videoModel,
+    workflow: "Generate each scene's image first, then use it as the start frame for the matching video prompt. For scenes with lip_sync.needed, run the finished clip through a lip-sync tool (SyncLabs, Hedra or Wav2Lip) with your voice track.",
+    scenes: done().map(videoJSON) };
+}
+function exportAll() { return JSON.stringify({ images: exportImages(), videos: exportVideos() }, null, 2); }
+
+async function copyText(btn, text) {
+  const label = btn.textContent;
+  try { await navigator.clipboard.writeText(text); btn.textContent = "Copied"; }
+  catch { const ta = document.createElement("textarea"); ta.value = text; document.body.append(ta); ta.select(); try { document.execCommand("copy"); btn.textContent = "Copied"; } catch { btn.textContent = "Copy failed"; } ta.remove(); }
+  setTimeout(() => (btn.textContent = label), 1500);
+}
+function download(name, obj) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" }));
+  const a = document.createElement("a"); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+function btn(label, onclick) { const b = document.createElement("button"); b.type = "button"; b.className = "ghost sm"; b.textContent = label; b.onclick = onclick; return b; }
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+function renderScenes() {
+  const box = $("scenesOut"); box.innerHTML = "";
+  if (!scn) return;
+  const p = scn.plan, head = el("div", "sc-head");
+  head.append(el("h3", "", p.title || "Your film"), el("p", "", `${p.logline || ""} · ${scn.options.aspect} · ${p.scenes.length} scenes`));
+  const actions = el("div", "row");
+  actions.append(
+    btn("Download image JSON", () => download(`${slug(p.title)}-image-prompts.json`, exportImages())),
+    btn("Download video JSON", () => download(`${slug(p.title)}-video-prompts.json`, exportVideos())),
+    btn("Copy all image JSON", e => copyText(e.target, JSON.stringify(exportImages(), null, 2))),
+    btn("Copy all video JSON", e => copyText(e.target, JSON.stringify(exportVideos(), null, 2))),
+  );
+  head.append(actions);
+  const bible = el("details", "bible"); bible.append(el("summary", "", "Style bible and characters"));
+  bible.append(el("pre", "sc-pre", JSON.stringify({ style_bible: p.style_bible, characters: p.characters }, null, 2)));
+  if (p.notes) bible.append(el("p", "sc-note", p.notes));
+  head.append(bible);
+  const list = el("ol", "sc-list");
+  p.scenes.forEach(s => { const li = el("li", "scene"); li.id = `scene-${s.n}`; list.append(li); });
+  box.append(head, list);
+  p.scenes.forEach(s => renderSceneCard(s.n));
+}
+function renderSceneCard(n) {
+  const li = document.getElementById(`scene-${n}`); if (!li) return;
+  const s = scn.plan.scenes.find(x => x.n === n) || {}, r = scn.results[n], err = scn.errors?.[n];
+  li.innerHTML = "";
+  const top = el("div", "sc-top"); top.append(el("b", "", `Scene ${n} · ${s.title || ""}`), el("span", "pill", `${(r?.video?.duration_s) || s.duration_s || "?"}s`));
+  li.append(top, el("p", "sc-beat", s.beat || ""));
+  if (!r) {
+    if (err) { li.append(el("p", "sc-err", `Couldn't write this scene: ${err}`), btn("Try this scene again", () => runOneScene(n, new AbortController().signal).then(finishStatus))); }
+    else li.append(el("p", "sc-wait", "Writing image and video prompts…"));
+    return;
+  }
+  const blk = (label, text, json) => {
+    const b = el("div", "sc-block"), h = el("div", "sc-bh"), acts = el("div", "row");
+    acts.append(btn("Copy", e => copyText(e.target, text)), btn("Copy JSON", e => copyText(e.target, JSON.stringify(json, null, 2))));
+    h.append(el("span", "label", label), acts); b.append(h, el("pre", "sc-pre", text)); return b;
+  };
+  li.append(blk("Image prompt", imageText(r), imageJSON(r)), blk("Video prompt (image to video)", videoText(r), videoJSON(r)));
+  if (r.notes) li.append(el("p", "sc-note", r.notes));
+}
+
+async function runOneScene(n, signal) {
+  scn.errors = scn.errors || {}; delete scn.errors[n]; delete scn.results[n]; renderSceneCard(n);
+  try {
+    const text = await postStream("/api/scenes", { mode: "scene", n, plan: scn.plan, idea: scn.idea, ctx: scn.ctx, depth: scn.depth, briefs: scn.briefs, options: scn.options }, signal);
+    const r = parseJSON(text);
+    if (!r.image?.prompt || !r.video?.prompt) throw new Error("the answer was incomplete");
+    r.n = n; r.title = r.title || scn.plan.scenes.find(x => x.n === n)?.title || "";
+    scn.results[n] = r;
+  } catch (e) {
+    if (e.name === "AbortError") throw e;
+    scn.errors[n] = e.message || "unknown problem";
+  }
+  renderSceneCard(n);
+  last = exportAll(); $("copy").disabled = false;
+}
+function finishStatus() {
+  const total = scn.plan.scenes.length, ok = done().length;
+  $("status").className = ok === total ? "status" : "status err";
+  $("status").textContent = ok === total
+    ? `Done. ${total} scenes ready. Make each image first, then animate it with its video prompt.`
+    : `${ok} of ${total} scenes ready. Use "Try this scene again" on the others.`;
+  saveHistory(scn.idea || "(attachments)", JSON.stringify({ ...scn, briefs: [] }), "scenes");
+}
+async function runScenes(idea, depth, briefs) {
+  const options = readStudio();
+  $("scenesOut").innerHTML = '<p class="sc-wait">Planning your film: story beats, characters and shots…</p>';
+  $("status").textContent = "Planning scenes...";
+  const planText = await postStream("/api/scenes", { mode: "plan", idea, ctx: $("ctx").value.trim(), depth, briefs, options }, ctl.signal,
+    t => { $("status").textContent = `Planning scenes... (${Math.round(t.length / 100) / 10}k characters)`; });
+  let plan;
+  try { plan = parseJSON(planText); } catch { throw new Error("The scene plan came back in a broken format. Please try again."); }
+  if (!Array.isArray(plan.scenes) || !plan.scenes.length) throw new Error("No scenes were planned. Add a little more detail and try again.");
+  plan.scenes = plan.scenes.slice(0, 12).map((s, i) => ({ ...s, n: i + 1 }));
+  scn = { plan, options, results: {}, errors: {}, idea, ctx: $("ctx").value.trim(), depth, briefs };
+  renderScenes();
+  let count = 0; const total = plan.scenes.length;
+  const say = () => { $("status").textContent = `Writing scene prompts (${count}/${total})... each scene takes about 20 to 40 seconds.`; };
+  say();
+  await pool(plan.scenes, 3, async s => { await runOneScene(s.n, ctl.signal); count++; say(); });
+  finishStatus();
+}
+
 /* ---------- Forge ---------- */
 $("go").onclick = async () => {
   const idea = $("idea").value.trim(), depth = $("depth").value;
@@ -533,8 +674,9 @@ $("go").onclick = async () => {
     const usable = atts.filter(a => a.payload);
     if (!idea && !usable.length) throw new Error("Type a rough prompt or attach a file.");
     $("notes").hidden = true; $("briefsBox").hidden = true;
+    showSceneMode(type === "scenes");
     $("out").textContent = "Forging..."; $("out").classList.add("placeholder");
-    $("meter").hidden = false; $("wIn").textContent = words(idea); $("wOut").textContent = "0";
+    $("meter").hidden = type === "scenes"; $("wIn").textContent = words(idea); $("wOut").textContent = "0";
 
     const briefs = [];
     if (usable.length) {
@@ -555,6 +697,8 @@ $("go").onclick = async () => {
       showBriefs(briefs.filter(b => !b.brief.startsWith("(This file could not")));
     }
 
+    if (type === "scenes") { await runScenes(idea, depth, briefs, usable); return; }
+
     $("status").textContent = "Thinking...";
     const text = await postStream("/api/forge", { idea, ctx: $("ctx").value.trim(), type, target: $("target").value, depth, briefs }, ctl.signal, t => { $("status").textContent = "Writing..."; render(t); });
     render(text);
@@ -573,6 +717,7 @@ $("go").onclick = async () => {
 $("stop").onclick = () => ctl && ctl.abort();
 
 $("copy").onclick = async () => {
+  if (!$("scenesOut").hidden && scn) last = exportAll();
   try { await navigator.clipboard.writeText(last); $("copy").textContent = "Copied"; }
   catch { const r = document.createRange(); r.selectNodeContents($("out")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); $("copy").textContent = "Press Ctrl+C"; }
   setTimeout(() => $("copy").textContent = "Copy", 1800);
@@ -580,8 +725,8 @@ $("copy").onclick = async () => {
 
 /* ---------- History (this browser only) ---------- */
 function loadHistory() { try { return JSON.parse(localStorage.getItem("pf-history") || "[]"); } catch { return []; } }
-function saveHistory(idea, prompt) {
-  const h = [{ idea, prompt, t: Date.now() }, ...loadHistory()].slice(0, 8);
+function saveHistory(idea, prompt, kind = "prompt") {
+  const h = [{ idea, prompt, kind, t: Date.now() }, ...loadHistory()].slice(0, 8);
   try { localStorage.setItem("pf-history", JSON.stringify(h)); } catch {}
   drawHistory();
 }
@@ -589,10 +734,14 @@ function drawHistory() {
   const h = loadHistory(); $("historyWrap").hidden = !h.length; $("history").innerHTML = "";
   h.forEach(item => {
     const b = document.createElement("button"); b.className = "hist-item";
-    const s = document.createElement("span"); s.textContent = item.idea;
+    const s = document.createElement("span"); s.textContent = (item.kind === "scenes" ? "🎬 " : "") + item.idea;
     const sm = document.createElement("small"); sm.textContent = new Date(item.t).toLocaleDateString();
     b.append(s, sm);
-    b.onclick = () => { $("idea").value = item.idea.startsWith("(attachments:") ? "" : item.idea; last = item.prompt; $("out").textContent = item.prompt; $("out").classList.remove("placeholder"); $("copy").disabled = false; $("notes").hidden = true; };
+    b.onclick = () => {
+      $("idea").value = item.idea.startsWith("(attachments:") ? "" : item.idea; $("notes").hidden = true; $("copy").disabled = false;
+      if (item.kind === "scenes") { try { scn = JSON.parse(item.prompt); showSceneMode(true); renderScenes(); last = exportAll(); return; } catch {} }
+      showSceneMode(false); last = item.prompt; $("out").textContent = item.prompt; $("out").classList.remove("placeholder");
+    };
     $("history").append(b);
   });
 }
