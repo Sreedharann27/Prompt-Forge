@@ -51326,6 +51326,7 @@ var analyze_default = async (req) => {
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
+      controller.enqueue(new TextEncoder().encode("[[START]]"));
       try {
         let cut = false;
         let listenNotes = str(b.listenNotes, 12e3);
@@ -51360,8 +51361,11 @@ var analyze_default = async (req) => {
           s2.abort();
         }, Math.max(3e3, HARD_STOP_MS - (Date.now() - started)));
         let firstAt = 0;
+        const kinds = {};
         try {
           for await (const ev of s2) {
+            const kind = ev.type === "content_block_start" ? `start:${ev.content_block?.type}` : ev.type === "content_block_delta" ? `delta:${ev.delta?.type}` : ev.type;
+            kinds[kind] = (kinds[kind] || 0) + 1;
             if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
               if (!firstAt) firstAt = Date.now() - started;
               controller.enqueue(enc.encode(ev.delta.text));
@@ -51376,8 +51380,8 @@ var analyze_default = async (req) => {
           if (!cut) throw e2;
         }
         clearTimeout(timer);
-        console.log(`timing first=${firstAt}ms total=${Date.now() - started}ms cut=${cut}`);
-        if (cut) controller.enqueue(enc.encode("[[CONTINUE]]"));
+        console.log(`timing first=${firstAt}ms total=${Date.now() - started}ms cut=${cut} events=${JSON.stringify(kinds)}`);
+        controller.enqueue(enc.encode(cut ? "[[CONTINUE]]" : "[[DONE]]"));
       } catch (e2) {
         console.error(e2);
         controller.enqueue(enc.encode("\n\n[[ERROR]]"));

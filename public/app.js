@@ -482,22 +482,32 @@ function joinSeam(prev, next) {
   return n;
 }
 async function postStream(url, bodyObj, signal, onText) {
-  let full = "";
+  // Netlify stops each request at 30 seconds. The server marks a normal finish with [[DONE]];
+  // a round that ends without it (stopped early, or cut by Netlify) is simply continued from where it got to.
+  let full = "", empty = 0;
   const req = { ...bodyObj };
-  for (let round = 0; round < 6; round++) {
-    const res = await fetch(url, { method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify(round ? { ...req, partial: full } : req) });
+  const strip = t => t.replace(/\[\[LISTEN\]\][\s\S]*?(\[\[\/LISTEN\]\]|$)/, "").replace(/\[\[(START|CONTINUE|DONE)\]\]/g, "");
+  for (let round = 0; round < 8; round++) {
+    const res = await fetch(url, { method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify(full ? { ...req, partial: full } : req) });
     if (res.status === 429) throw new Error("Too many requests. Wait a minute and try again.");
     if (res.status === 413) throw new Error("This file is too large to send. Try a smaller or shorter file.");
-    if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || "The server had a problem. Try again."); }
-    const prefix = full;
-    const strip = t => t.replace(/\[\[LISTEN\]\][\s\S]*?(\[\[\/LISTEN\]\]|$)/, "").replace("[[CONTINUE]]", "");
-    let text = await readStream(res, t => onText && onText(prefix + strip(t)));
+    let text = "";
+    if (res.ok) {
+      const prefix = full;
+      try { text = await readStream(res, t => onText && onText(prefix + strip(t))); }
+      catch (e) { if (e.name === "AbortError") throw e; }  // connection dropped mid-way: keep what arrived
+    } else if (![502, 504].includes(res.status)) {  // 502/504 = Netlify timed out: treat as an empty round and continue
+      const j = await res.json().catch(() => ({}));
+      throw new Error(j.error || "The server had a problem. Try again.");
+    }
     if (text.includes("[[ERROR]]")) throw new Error("The AI stopped part-way. Try again.");
     const m = /\[\[LISTEN\]\]([\s\S]*?)\[\[\/LISTEN\]\]/.exec(text);
     if (m) { req.listenNotes = m[1]; req.listenTried = true; req.audioClip = null; }
-    const more = text.includes("[[CONTINUE]]");
-    full += round ? joinSeam(full, strip(text)) : strip(text);
-    if (!more) return full;
+    const piece = strip(text);
+    full += full ? joinSeam(full, piece) : piece;
+    if (text.includes("[[DONE]]")) return full;
+    if (!piece.trim()) { if (++empty >= 3) throw new Error("The AI is busy and too slow to answer right now. Please try again in a minute, or choose Fast depth."); }
+    else empty = 0;
   }
   return full;
 }

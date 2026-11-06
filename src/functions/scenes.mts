@@ -221,13 +221,17 @@ export default async (req: Request) => {
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
+      controller.enqueue(new TextEncoder().encode("[[START]]"));
       let cut = false;
       try {
         const s = anthropic.messages.stream({ model, max_tokens: mode === "plan" ? 3500 : 2500, messages });
         const timer = setTimeout(() => { cut = true; s.abort(); }, Math.max(3000, HARD_STOP_MS - (Date.now() - started)));
         let firstAt = 0;
+        const kinds: Record<string, number> = {};
         try {
           for await (const ev of s) {
+            const kind = ev.type === "content_block_start" ? `start:${(ev as any).content_block?.type}` : ev.type === "content_block_delta" ? `delta:${(ev as any).delta?.type}` : ev.type;
+            kinds[kind] = (kinds[kind] || 0) + 1;
             if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
               if (!firstAt) firstAt = Date.now() - started;
               controller.enqueue(enc.encode(ev.delta.text));
@@ -236,7 +240,8 @@ export default async (req: Request) => {
           }
         } catch (e) { if (!cut) throw e; }
         clearTimeout(timer);
-        if (cut) controller.enqueue(enc.encode("[[CONTINUE]]"));
+        console.log(`timing first=${firstAt}ms total=${Date.now() - started}ms cut=${cut} events=${JSON.stringify(kinds)}`);
+        controller.enqueue(enc.encode(cut ? "[[CONTINUE]]" : "[[DONE]]"));
       } catch (e) {
         console.error(e);
         controller.enqueue(enc.encode("\n\n[[ERROR]]"));

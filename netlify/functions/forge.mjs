@@ -4027,6 +4027,7 @@ var forge_default = async (req) => {
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
+      controller.enqueue(new TextEncoder().encode("[[START]]"));
       let cut = false;
       try {
         const s = anthropic.messages.stream({ model, max_tokens: type === "god" ? 4500 : 3e3, messages });
@@ -4035,8 +4036,11 @@ var forge_default = async (req) => {
           s.abort();
         }, Math.max(3e3, HARD_STOP_MS - (Date.now() - started)));
         let firstAt = 0;
+        const kinds = {};
         try {
           for await (const ev of s) {
+            const kind = ev.type === "content_block_start" ? `start:${ev.content_block?.type}` : ev.type === "content_block_delta" ? `delta:${ev.delta?.type}` : ev.type;
+            kinds[kind] = (kinds[kind] || 0) + 1;
             if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
               if (!firstAt) firstAt = Date.now() - started;
               controller.enqueue(enc.encode(ev.delta.text));
@@ -4051,8 +4055,8 @@ var forge_default = async (req) => {
           if (!cut) throw e;
         }
         clearTimeout(timer);
-        console.log(`timing first=${firstAt}ms total=${Date.now() - started}ms cut=${cut}`);
-        if (cut) controller.enqueue(enc.encode("[[CONTINUE]]"));
+        console.log(`timing first=${firstAt}ms total=${Date.now() - started}ms cut=${cut} events=${JSON.stringify(kinds)}`);
+        controller.enqueue(enc.encode(cut ? "[[CONTINUE]]" : "[[DONE]]"));
       } catch (e) {
         console.error(e);
         controller.enqueue(enc.encode("\n\n[[ERROR]]"));
