@@ -4025,6 +4025,8 @@ function planPrompt(b, o) {
 ${sourceBlock(b)}
 ${settings(o)}
 
+Keep the plan compact (it is only the blueprint; full prompts are written later): each fixed_description at most 90 words, each beat at most 30 words, each style_bible field one short line, notes at most 60 words.
+
 TASK: Plan the film. Use ${o.count ? `exactly ${o.count}` : "the right number of (usually 5 to 8, at most 12)"} scenes. Each clip is 5 to 10 seconds. Give the story a hook, rising tension, a peak moment (for example the divine reveal) and a satisfying close.
 
 Reply with ONLY valid JSON (no code fences, no comments) in exactly this shape:
@@ -4040,7 +4042,7 @@ Reply with ONLY valid JSON (no code fences, no comments) in exactly this shape:
     "textures": "key materials and textures"
   },
   "characters": [
-    { "id": "C1", "name": "name", "fixed_description": "one dense paragraph: age, build, face, skin tone, hair, eyes, costume, ornaments, marks, weapons or emblems, exact iconography. Reused word for word in every prompt." }
+    { "id": "C1", "name": "name", "fixed_description": "max 90 words: age, build, face, skin tone, hair, eyes, costume, ornaments, marks, weapons or emblems, exact iconography. Reused word for word in every prompt." }
   ],
   "scenes": [
     { "n": 1, "title": "short title", "beat": "what happens and why it keeps the viewer watching", "duration_s": 6, "shot": "shot type, angle and camera move", "characters": ["C1"], "dialogue": "spoken line or chant in its original language, or null" }

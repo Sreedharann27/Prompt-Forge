@@ -472,6 +472,15 @@ async function readStream(res, onText) {
 }
 // The server stops each request before Netlify's 30-second limit and sends [[CONTINUE]];
 // we then ask again with the text so far, and Claude carries on where it stopped.
+// A continuation sometimes re-opens a code fence or repeats the last few words; trim that so the pieces join cleanly.
+function joinSeam(prev, next) {
+  let n = next.replace(/^\s*```(?:json)?\s*\n?/i, "");
+  const tail = prev.slice(-300);
+  for (let k = Math.min(tail.length, n.length, 300); k >= 12; k--) {
+    if (tail.endsWith(n.slice(0, k))) { n = n.slice(k); break; }
+  }
+  return n;
+}
 async function postStream(url, bodyObj, signal, onText) {
   let full = "";
   const req = { ...bodyObj };
@@ -487,7 +496,7 @@ async function postStream(url, bodyObj, signal, onText) {
     const m = /\[\[LISTEN\]\]([\s\S]*?)\[\[\/LISTEN\]\]/.exec(text);
     if (m) { req.listenNotes = m[1]; req.listenTried = true; req.audioClip = null; }
     const more = text.includes("[[CONTINUE]]");
-    full += strip(text);
+    full += round ? joinSeam(full, strip(text)) : strip(text);
     if (!more) return full;
   }
   return full;
@@ -624,8 +633,10 @@ function renderSceneCard(n) {
 async function runOneScene(n, signal) {
   scn.errors = scn.errors || {}; delete scn.errors[n]; delete scn.results[n]; renderSceneCard(n);
   try {
-    const text = await postStream("/api/scenes", { mode: "scene", n, plan: scn.plan, idea: scn.idea, ctx: scn.ctx, depth: scn.depth, briefs: scn.briefs, options: scn.options }, signal);
-    const r = parseJSON(text);
+    const body = { mode: "scene", n, plan: scn.plan, idea: scn.idea, ctx: scn.ctx, depth: scn.depth, briefs: scn.briefs, options: scn.options };
+    let r;
+    try { r = parseJSON(await postStream("/api/scenes", body, signal)); }
+    catch (e) { if (e.name === "AbortError") throw e; r = parseJSON(await postStream("/api/scenes", body, signal)); }
     if (!r.image?.prompt || !r.video?.prompt) throw new Error("the answer was incomplete");
     r.n = n; r.title = r.title || scn.plan.scenes.find(x => x.n === n)?.title || "";
     scn.results[n] = r;
@@ -651,7 +662,12 @@ async function runScenes(idea, depth, briefs) {
   const planText = await postStream("/api/scenes", { mode: "plan", idea, ctx: $("ctx").value.trim(), depth, briefs, options }, ctl.signal,
     t => { $("status").textContent = `Planning scenes... (${Math.round(t.length / 100) / 10}k characters)`; });
   let plan;
-  try { plan = parseJSON(planText); } catch { throw new Error("The scene plan came back in a broken format. Please try again."); }
+  try { plan = parseJSON(planText); }
+  catch {
+    $("status").textContent = "Re-planning (the first plan came back in a broken format)...";
+    const again = await postStream("/api/scenes", { mode: "plan", idea, ctx: $("ctx").value.trim(), depth, briefs, options }, ctl.signal);
+    try { plan = parseJSON(again); } catch { throw new Error("The scene plan came back in a broken format twice. Please try again, or pick fewer scenes."); }
+  }
   if (!Array.isArray(plan.scenes) || !plan.scenes.length) throw new Error("No scenes were planned. Add a little more detail and try again.");
   plan.scenes = plan.scenes.slice(0, 12).map((s, i) => ({ ...s, n: i + 1 }));
   scn = { plan, options, results: {}, errors: {}, idea, ctx: $("ctx").value.trim(), depth, briefs };
