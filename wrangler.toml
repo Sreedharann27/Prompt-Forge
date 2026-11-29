@@ -1,6 +1,11 @@
-name = "promptforge"
-pages_build_output_dir = "public"
+# Cloudflare Worker settings (the Worker is named "prompt-forge" in the Cloudflare dashboard).
+name = "prompt-forge"
+main = "worker.js"
 compatibility_date = "2026-11-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
 
 [ai]
 binding = "AI"
